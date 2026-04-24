@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Salesforce Export Search</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="page">
+      <section class="hero">
+        <p class="eyebrow">Salesforce Knowledge Search</p>
+        <h1>Search and question your exported article bodies.</h1>
+        <p class="lede">
+          Pull Salesforce knowledge articles into a local index, search exact text in
+          <code>Body__c</code>, and ask grounded questions about the imported content.
+        </p>
+      </section>
+
+      <section class="grid">
+        <article class="panel">
+          <h2>Sync Content</h2>
+          <p class="meta">
+            Indexed articles: <strong>{{ article_count }}</strong>
+          </p>
+          {% if latest_import %}
+          <p class="meta">
+            Latest import: <strong>{{ latest_import.source_name }}</strong><br />
+            {{ latest_import.row_count }} rows at {{ latest_import.imported_at }}
+          </p>
+          {% else %}
+          <p class="meta">No export has been imported yet.</p>
+          {% endif %}
+
+          <p class="meta">
+            Salesforce API:
+            {% if salesforce_enabled %}
+            configured via <strong>{{ salesforce_auth_method }}</strong> for <code>{{ salesforce_object }}</code>
+            {% elif salesforce_client_ready %}
+            ready to connect via <strong>{{ salesforce_auth_method }}</strong>
+            {% else %}
+            not configured yet
+            {% endif %}
+          </p>
+
+          {% if salesforce_token %}
+          <p class="meta">
+            Salesforce connected. Last token update: <strong>{{ salesforce_token.issued_at }}</strong>
+          </p>
+          {% else %}
+          <p class="meta">
+            No Salesforce user is connected yet.
+          </p>
+          {% endif %}
+
+          <div class="button-row">
+            <a class="button-link" href="/auth/salesforce/login">Sign in with Salesforce</a>
+            <button id="salesforce-export">Export from Salesforce API</button>
+            <button id="salesforce-logout" class="secondary">Disconnect Salesforce</button>
+          </div>
+
+          <form id="upload-form" class="stack">
+            <input type="file" name="file" accept=".csv" required />
+            <button type="submit">Upload CSV</button>
+          </form>
+
+          <button id="import-latest" class="secondary">
+            Import newest CSV from {{ exports_dir }}
+          </button>
+          <details class="details">
+            <summary>Current SOQL</summary>
+            <pre class="query">{{ salesforce_soql }}</pre>
+          </details>
+          <pre id="import-output" class="output"></pre>
+        </article>
+
+        <article class="panel">
+          <h2>Search body__c</h2>
+          <form id="search-form" class="stack">
+            <input type="text" name="query" placeholder="Search text like sales, billing, onboarding..." required />
+            <button type="submit">Search</button>
+          </form>
+          <div id="search-results" class="results"></div>
+        </article>
+      </section>
+
+      <section class="panel">
+        <h2>Ask a Question</h2>
+        <p class="meta">
+          {% if openai_enabled %}
+          OpenAI is configured for grounded answers.
+          {% else %}
+          OpenAI is not configured yet, so you will get retrieved excerpts instead of an AI-written answer.
+          {% endif %}
+        </p>
+        <form id="ask-form" class="stack">
+          <textarea
+            name="question"
+            rows="4"
+            placeholder="Which articles deal with Sales information?"
+            required
+          ></textarea>
+          <button type="submit">Ask</button>
+        </form>
+        <div id="ask-results" class="results"></div>
+      </section>
+    </main>
+
+    <script>
+      const importOutput = document.getElementById("import-output");
+      const searchResults = document.getElementById("search-results");
+      const askResults = document.getElementById("ask-results");
+
+      document.getElementById("upload-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const formData = new FormData(event.target);
+        importOutput.textContent = "Importing...";
+        const response = await fetch("/api/import/upload", { method: "POST", body: formData });
+        const data = await response.json();
+        importOutput.textContent = JSON.stringify(data, null, 2);
+        if (response.ok) {
+          window.location.reload();
+        }
+      });
+
+      document.getElementById("import-latest").addEventListener("click", async () => {
+        importOutput.textContent = "Importing latest file...";
+        const response = await fetch("/api/import/latest", { method: "POST" });
+        const data = await response.json();
+        importOutput.textContent = JSON.stringify(data, null, 2);
+        if (response.ok) {
+          window.location.reload();
+        }
+      });
+
+      document.getElementById("salesforce-export").addEventListener("click", async () => {
+        importOutput.textContent = "Exporting from Salesforce and importing results...";
+        const response = await fetch("/api/salesforce/export", { method: "POST" });
+        const data = await response.json();
+        importOutput.textContent = JSON.stringify(data, null, 2);
+        if (response.ok) {
+          window.location.reload();
+        }
+      });
+
+      document.getElementById("salesforce-logout").addEventListener("click", async () => {
+        importOutput.textContent = "Disconnecting Salesforce...";
+        const response = await fetch("/auth/salesforce/logout", { method: "POST" });
+        const data = await response.json();
+        importOutput.textContent = JSON.stringify(data, null, 2);
+        if (response.ok) {
+          window.location.reload();
+        }
+      });
+
+      document.getElementById("search-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const query = new FormData(event.target).get("query");
+        searchResults.innerHTML = "<p class='meta'>Searching...</p>";
+        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+        const data = await response.json();
+
+        if (!response.ok) {
+          searchResults.innerHTML = `<p>${data.detail}</p>`;
+          return;
+        }
+
+        if (!data.results.length) {
+          searchResults.innerHTML = "<p>No matching articles found.</p>";
+          return;
+        }
+
+        searchResults.innerHTML = data.results
+          .map(
+            (result) => `
+              <article class="result-card">
+                <h3>${result.title || "Untitled article"}</h3>
+                <p>${result.snippet || ""}</p>
+                ${result.url ? `<p><a href="${result.url}" target="_blank" rel="noreferrer">Open article</a></p>` : ""}
+              </article>
+            `
+          )
+          .join("");
+      });
+
+      document.getElementById("ask-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const question = new FormData(event.target).get("question");
+        askResults.innerHTML = "<p class='meta'>Reviewing imported content...</p>";
+        const response = await fetch("/api/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question }),
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          askResults.innerHTML = `<p>${data.detail}</p>`;
+          return;
+        }
+
+        const citations = (data.citations || [])
+          .map((citation) => {
+            const label = citation.title || `Article ${citation.article_id}`;
+            if (citation.url) {
+              return `<li><a href="${citation.url}" target="_blank" rel="noreferrer">${label}</a></li>`;
+            }
+            return `<li>${label}</li>`;
+          })
+          .join("");
+
+        askResults.innerHTML = `
+          <article class="result-card">
+            <p>${String(data.answer).replace(/\n/g, "<br />")}</p>
+            ${citations ? `<h3>Sources</h3><ul>${citations}</ul>` : ""}
+          </article>
+        `;
+      });
+    </script>
+  </body>
+  </html>

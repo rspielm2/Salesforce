@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: salesforce-knowledge-search
+    runtime: python
+    rootDir: Salesforce
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    disk:
+      name: app-data
+      mountPath: /opt/render/project/src/Salesforce/data
+      sizeGB: 5
+    envVars:
+      - key: DATABASE_PATH
+        value: /opt/render/project/src/Salesforce/data/app.db
+      - key: EXPORTS_DIR
+        value: /opt/render/project/src/Salesforce/data/exports
+      - key: APP_SECRET_KEY
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: SALESFORCE_AUTH_METHOD
+        value: auth_code
+      - key: SALESFORCE_API_VERSION
+        value: 61.0
+      - key: SALESFORCE_OBJECT
+        value: Knowledge__kav
