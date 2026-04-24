@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -33,6 +35,8 @@ class Settings:
 
 def load_settings() -> Settings:
     base_dir = Path(__file__).resolve().parent.parent
+    load_dotenv(base_dir / ".env")
+
     database_path = base_dir / os.getenv("DATABASE_PATH", "data/app.db")
     exports_dir = base_dir / os.getenv("EXPORTS_DIR", "data/exports")
 
@@ -44,7 +48,7 @@ def load_settings() -> Settings:
         public_base_url=os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini").strip(),
-        max_search_results=int(os.getenv("MAX_SEARCH_RESULTS", "10")),
+        max_search_results=int(os.getenv("MAX_SEARCH_RESULTS", "0")),
         max_ask_context_chunks=int(os.getenv("MAX_ASK_CONTEXT_CHUNKS", "8")),
         salesforce_auth_method=os.getenv("SALESFORCE_AUTH_METHOD", "auth_code").strip(),
         salesforce_login_url=os.getenv("SALESFORCE_LOGIN_URL", "https://login.salesforce.com").strip(),

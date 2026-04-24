@@ -1,4 +1,7 @@
 .env
+.venv/
+.tmp/
 __pycache__/
 *.pyc
-data/app.db
+data/*.db
+data/exports/*.csv

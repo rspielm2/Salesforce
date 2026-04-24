@@ -37,16 +37,55 @@ uvicorn app.main:app --reload
 
 Open `http://127.0.0.1:8000`.
 
+## Running Tests
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
 ## Salesforce API Setup
 
-The app supports three authentication modes:
+The app supports four authentication modes:
 
 - `auth_code`:
   Best fit when you can sign in with Salesforce in the browser and want refresh-token based access without storing your username and password.
+- `soap`:
+  Best fit when you do not have access to App Manager or a connected-app client ID. This uses your Salesforce username and password from `.env`; a security token can be added if Salesforce requires it.
 - `client_credentials`:
   Best fit for Render and server-to-server automation when you have full connected-app access.
 - `password`:
   Practical fallback when your org is not ready for client credentials yet.
+
+If you are matching Data Loader's SOAP API setting, use:
+
+```env
+SALESFORCE_AUTH_METHOD=soap
+SALESFORCE_USERNAME=your.salesforce.username@example.com
+SALESFORCE_PASSWORD=your_password
+SALESFORCE_SECURITY_TOKEN=
+```
+
+In SOAP mode, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` are not required. Leave `SALESFORCE_SECURITY_TOKEN` blank first if you normally log in to Data Loader without one. If Salesforce rejects the login and asks for a security token, add it later.
+
+For the recommended local `auth_code` setup:
+
+1. Create or edit a Salesforce connected app.
+2. Enable OAuth settings for the connected app.
+3. Add this local callback URL:
+
+   ```text
+   http://127.0.0.1:8000/auth/salesforce/callback
+   ```
+
+4. Add OAuth scopes that include API access and refresh-token/offline access.
+5. Copy the connected app consumer key into `SALESFORCE_CLIENT_ID`.
+6. Copy the connected app consumer secret into `SALESFORCE_CLIENT_SECRET` if your connected app requires it.
+7. Restart the local app.
+8. Click `Sign in with Salesforce` in the app.
+9. After the app shows Salesforce connected, click `Export from Salesforce API`.
+
+The dashboard shows the exact callback URL, missing setup items, the current SOQL, and whether the export button is ready.
+You can also inspect the setup state as JSON at `GET /api/salesforce/status`; it reports configured/missing settings without returning secret values or OAuth tokens.
 
 Set these variables in `.env` or Render:
 
@@ -92,6 +131,18 @@ The importer matches the sample export structure you shared, including:
 - `IsLatestVersion`
 
 At minimum, the CSV needs a body column. Everything else is optional. When `IsLatestVersion` exists, search and Q&A focus on the latest article version only.
+
+## Search Behavior
+
+By default, search returns every matching article. Set `MAX_SEARCH_RESULTS` to a positive number if you want to cap results; leave it as `0` for unlimited results.
+
+Search examples:
+
+- `time` searches for the word or prefix `time`.
+- `time card` searches for the exact phrase `time card`.
+- `time,card` searches for either `time` or `card`.
+
+The Q&A flow ignores common question words such as `how`, `do`, and `the`, then returns every matching source article in its citations list. `MAX_ASK_CONTEXT_CHUNKS` only controls how many retrieved excerpts are sent to OpenAI as answer-writing context; set it to `0` to send every matching chunk.
 
 ## Default API Query
 

@@ -20,7 +20,8 @@ from .salesforce_exporter import (
     handle_oauth_callback,
     new_oauth_state,
     oauth_client_ready,
-    salesforce_is_configured,
+    salesforce_setup_status,
+    salesforce_status_payload,
 )
 from .search import search_articles
 
@@ -46,13 +47,18 @@ def get_dashboard_context() -> dict:
         """
     ).fetchone()
     article_count = connection.execute("SELECT COUNT(*) AS count FROM articles").fetchone()["count"]
+    salesforce_status = salesforce_setup_status(settings, connection)
     return {
         "latest_import": dict(latest_import) if latest_import else None,
         "article_count": article_count,
         "exports_dir": str(settings.exports_dir),
         "openai_enabled": bool(settings.openai_api_key),
-        "salesforce_enabled": salesforce_is_configured(settings, connection),
-        "salesforce_client_ready": oauth_client_ready(settings),
+        "salesforce_enabled": salesforce_status.export_ready,
+        "salesforce_client_ready": salesforce_status.client_ready,
+        "salesforce_connected": salesforce_status.connected,
+        "salesforce_export_ready": salesforce_status.export_ready,
+        "salesforce_callback_url": salesforce_status.callback_url,
+        "salesforce_missing_settings": salesforce_status.missing_settings,
         "salesforce_auth_method": settings.salesforce_auth_method,
         "salesforce_object": settings.salesforce_object,
         "salesforce_soql": settings.salesforce_soql or build_default_soql(settings),
@@ -158,6 +164,11 @@ async def export_from_salesforce() -> dict:
         },
         "import": import_result.__dict__,
     }
+
+
+@app.get("/api/salesforce/status")
+async def salesforce_status() -> dict:
+    return salesforce_status_payload(settings, connection)
 
 
 @app.get("/api/search")

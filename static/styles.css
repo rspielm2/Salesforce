@@ -119,6 +119,13 @@ button {
   font-weight: 700;
 }
 
+button:disabled,
+.button-link.disabled {
+  cursor: not-allowed;
+  background: #d8cbc0;
+  color: #786d62;
+}
+
 button.secondary {
   margin-top: 12px;
   background: #efe2d8;
@@ -148,8 +155,35 @@ button.secondary {
   margin-top: 16px;
 }
 
+.result-actions {
+  margin-top: 12px;
+}
+
+.result-actions[hidden] {
+  display: none;
+}
+
 .details {
   margin-top: 14px;
+}
+
+.inline-code {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+}
+
+.setup-box {
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.setup-box ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
 }
 
 .details summary {

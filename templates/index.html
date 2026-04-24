@@ -34,16 +34,22 @@
 
           <p class="meta">
             Salesforce API:
-            {% if salesforce_enabled %}
-            configured via <strong>{{ salesforce_auth_method }}</strong> for <code>{{ salesforce_object }}</code>
+            {% if salesforce_export_ready %}
+            ready to export via <strong>{{ salesforce_auth_method }}</strong> for <code>{{ salesforce_object }}</code>
+            {% elif salesforce_connected %}
+            connected, but setup is incomplete
             {% elif salesforce_client_ready %}
             ready to connect via <strong>{{ salesforce_auth_method }}</strong>
             {% else %}
-            not configured yet
+            setup needed
             {% endif %}
           </p>
 
-          {% if salesforce_token %}
+          {% if salesforce_auth_method == "soap" %}
+          <p class="meta">
+            SOAP mode uses credentials from <code>.env</code> at export time; no connected app or browser sign-in is required. A security token is optional unless Salesforce rejects the login without one.
+          </p>
+          {% elif salesforce_connected and salesforce_token %}
           <p class="meta">
             Salesforce connected. Last token update: <strong>{{ salesforce_token.issued_at }}</strong>
           </p>
@@ -53,10 +59,41 @@
           </p>
           {% endif %}
 
+          {% if salesforce_auth_method == "auth_code" %}
+          <p class="meta">
+            Connected app callback URL:
+            <code class="inline-code">{{ salesforce_callback_url }}</code>
+          </p>
+          {% endif %}
+
+          {% if salesforce_missing_settings %}
+          <div class="setup-box">
+            <p class="meta">Needed before Salesforce API export:</p>
+            <ul>
+              {% for setting in salesforce_missing_settings %}
+              <li><code>{{ setting }}</code></li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% endif %}
+
           <div class="button-row">
+            {% if salesforce_auth_method == "auth_code" %}
+            {% if salesforce_client_ready %}
             <a class="button-link" href="/auth/salesforce/login">Sign in with Salesforce</a>
-            <button id="salesforce-export">Export from Salesforce API</button>
-            <button id="salesforce-logout" class="secondary">Disconnect Salesforce</button>
+            {% else %}
+            <span class="button-link disabled" aria-disabled="true">Sign in with Salesforce</span>
+            {% endif %}
+            {% endif %}
+            <button id="salesforce-export" {% if not salesforce_export_ready %}disabled{% endif %}>
+              Export from Salesforce API
+            </button>
+            <button id="salesforce-logout" class="secondary" {% if not salesforce_connected %}disabled{% endif %}>
+              Disconnect Salesforce
+            </button>
+            <button id="salesforce-status" class="secondary" type="button">
+              Check Salesforce setup
+            </button>
           </div>
 
           <form id="upload-form" class="stack">
@@ -77,9 +114,14 @@
         <article class="panel">
           <h2>Search body__c</h2>
           <form id="search-form" class="stack">
-            <input type="text" name="query" placeholder="Search text like sales, billing, onboarding..." required />
+            <input type="text" name="query" placeholder="Search word, exact phrase, or comma-separated terms..." required />
             <button type="submit">Search</button>
           </form>
+          <div id="search-actions" class="result-actions" hidden>
+            <button id="download-search-results" class="secondary" type="button">
+              Download result URLs CSV
+            </button>
+          </div>
           <div id="search-results" class="results"></div>
         </article>
       </section>
@@ -102,6 +144,11 @@
           ></textarea>
           <button type="submit">Ask</button>
         </form>
+        <div id="ask-actions" class="result-actions" hidden>
+          <button id="download-ask-sources" class="secondary" type="button">
+            Download source URLs CSV
+          </button>
+        </div>
         <div id="ask-results" class="results"></div>
       </section>
     </main>
@@ -109,7 +156,58 @@
     <script>
       const importOutput = document.getElementById("import-output");
       const searchResults = document.getElementById("search-results");
+      const searchActions = document.getElementById("search-actions");
+      const downloadSearchResults = document.getElementById("download-search-results");
       const askResults = document.getElementById("ask-results");
+      const askActions = document.getElementById("ask-actions");
+      const downloadAskSources = document.getElementById("download-ask-sources");
+      const articleUrlBase = "https://datasite.lightning.force.com/lightning/articles/Knowledge/";
+      let currentSearchQuery = "";
+      let currentSearchUrls = [];
+      let currentAskQuestion = "";
+      let currentAskUrls = [];
+
+      const escapeHtml = (value) =>
+        String(value ?? "").replace(/[&<>"']/g, (character) => ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        }[character]));
+
+      const renderSnippet = (value) =>
+        escapeHtml(value)
+          .replaceAll("&lt;mark&gt;", "<mark>")
+          .replaceAll("&lt;/mark&gt;", "</mark>");
+
+      const articleUrl = (item) =>
+        item.article_url || (item.url_name ? `${articleUrlBase}${item.url_name}` : item.url || "");
+
+      const csvValue = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+
+      const safeFileStem = (value, fallback) =>
+        String(value || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || fallback;
+
+      const downloadUrlsCsv = (urls, fileStem) => {
+        if (!urls.length) {
+          return;
+        }
+
+        const rows = urls.map(csvValue);
+        const blob = new Blob([rows.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `${fileStem}-article-urls.csv`;
+        document.body.appendChild(link);
+        link.click();
+        const downloadUrl = link.href;
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
+      };
 
       document.getElementById("upload-form").addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -153,9 +251,20 @@
         }
       });
 
+      document.getElementById("salesforce-status").addEventListener("click", async () => {
+        importOutput.textContent = "Checking Salesforce setup...";
+        const response = await fetch("/api/salesforce/status");
+        const data = await response.json();
+        importOutput.textContent = JSON.stringify(data, null, 2);
+      });
+
       document.getElementById("search-form").addEventListener("submit", async (event) => {
         event.preventDefault();
         const query = new FormData(event.target).get("query");
+        currentSearchQuery = String(query || "").trim();
+        currentSearchUrls = [];
+        searchActions.hidden = true;
+        downloadSearchResults.textContent = "Download result URLs CSV";
         searchResults.innerHTML = "<p class='meta'>Searching...</p>";
         const response = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
         const data = await response.json();
@@ -170,22 +279,45 @@
           return;
         }
 
-        searchResults.innerHTML = data.results
+        currentSearchUrls = data.results.map(articleUrl).filter(Boolean);
+        searchActions.hidden = !currentSearchUrls.length;
+        downloadSearchResults.textContent = `Download ${currentSearchUrls.length} result URLs CSV`;
+
+        const resultCards = data.results
           .map(
-            (result) => `
-              <article class="result-card">
-                <h3>${result.title || "Untitled article"}</h3>
-                <p>${result.snippet || ""}</p>
-                ${result.url ? `<p><a href="${result.url}" target="_blank" rel="noreferrer">Open article</a></p>` : ""}
-              </article>
-            `
+            (result) => {
+              const url = articleUrl(result);
+              const title = escapeHtml(result.title || "Untitled article");
+              return `
+                <article class="result-card">
+                  <h3>
+                    ${
+                      url
+                        ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${title}</a>`
+                        : title
+                    }
+                  </h3>
+                  <p>${renderSnippet(result.snippet || "")}</p>
+                  ${url ? `<p><a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">Open article</a></p>` : ""}
+                </article>
+              `;
+            }
           )
           .join("");
+        searchResults.innerHTML = `<p class="meta">${data.count} matching articles found.</p>${resultCards}`;
+      });
+
+      downloadSearchResults.addEventListener("click", () => {
+        downloadUrlsCsv(currentSearchUrls, safeFileStem(currentSearchQuery, "search"));
       });
 
       document.getElementById("ask-form").addEventListener("submit", async (event) => {
         event.preventDefault();
         const question = new FormData(event.target).get("question");
+        currentAskQuestion = String(question || "").trim();
+        currentAskUrls = [];
+        askActions.hidden = true;
+        downloadAskSources.textContent = "Download source URLs CSV";
         askResults.innerHTML = "<p class='meta'>Reviewing imported content...</p>";
         const response = await fetch("/api/ask", {
           method: "POST",
@@ -199,11 +331,16 @@
           return;
         }
 
+        currentAskUrls = (data.citations || []).map(articleUrl).filter(Boolean);
+        askActions.hidden = !currentAskUrls.length;
+        downloadAskSources.textContent = `Download ${currentAskUrls.length} source URLs CSV`;
+
         const citations = (data.citations || [])
           .map((citation) => {
-            const label = citation.title || `Article ${citation.article_id}`;
-            if (citation.url) {
-              return `<li><a href="${citation.url}" target="_blank" rel="noreferrer">${label}</a></li>`;
+            const label = escapeHtml(citation.title || `Article ${citation.article_id}`);
+            const url = articleUrl(citation);
+            if (url) {
+              return `<li><a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${label}</a></li>`;
             }
             return `<li>${label}</li>`;
           })
@@ -211,10 +348,18 @@
 
         askResults.innerHTML = `
           <article class="result-card">
-            <p>${String(data.answer).replace(/\n/g, "<br />")}</p>
-            ${citations ? `<h3>Sources</h3><ul>${citations}</ul>` : ""}
+            <p>${escapeHtml(data.answer).replace(/\n/g, "<br />")}</p>
+            ${
+              citations
+                ? `<h3>Sources (${data.citation_count || data.citations.length})</h3><ul>${citations}</ul>`
+                : ""
+            }
           </article>
         `;
+      });
+
+      downloadAskSources.addEventListener("click", () => {
+        downloadUrlsCsv(currentAskUrls, `${safeFileStem(currentAskQuestion, "question")}-source`);
       });
     </script>
   </body>

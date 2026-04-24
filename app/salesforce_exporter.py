@@ -4,11 +4,13 @@ import csv
 import io
 import secrets
 import sqlite3
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
+from xml.sax.saxutils import escape as xml_escape
 
 import requests
 
@@ -55,6 +57,7 @@ DEFAULT_FIELDS = [
     "ValidationStatus",
     "VersionNumber",
 ]
+SUPPORTED_AUTH_METHODS = {"auth_code", "client_credentials", "password", "soap"}
 
 
 class SalesforceExportError(RuntimeError):
@@ -67,6 +70,16 @@ class SalesforceExportResult:
     row_count: int
     source_name: str
     soql: str
+
+
+@dataclass
+class SalesforceSetupStatus:
+    auth_method: str
+    callback_url: str
+    missing_settings: list[str]
+    client_ready: bool
+    connected: bool
+    export_ready: bool
 
 
 def build_default_soql(settings: Settings) -> str:
@@ -83,6 +96,20 @@ def _token_endpoint(login_url: str) -> str:
 
 def _authorize_endpoint(login_url: str) -> str:
     return login_url.rstrip("/") + "/services/oauth2/authorize"
+
+
+def _soap_login_endpoint(settings: Settings) -> str:
+    return (
+        settings.salesforce_login_url.rstrip("/")
+        + f"/services/Soap/u/{settings.salesforce_api_version}"
+    )
+
+
+def _instance_url_from_server_url(server_url: str) -> str:
+    parsed = urlparse(server_url)
+    if not parsed.scheme or not parsed.netloc:
+        raise SalesforceExportError("Salesforce SOAP login returned an invalid server URL.")
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 def oauth_redirect_uri(settings: Settings) -> str:
@@ -106,30 +133,100 @@ def new_oauth_state() -> str:
     return secrets.token_urlsafe(24)
 
 
-def salesforce_is_configured(settings: Settings, connection: sqlite3.Connection | None = None) -> bool:
+def _has_refresh_token(connection: sqlite3.Connection | None) -> bool:
+    if connection is None:
+        return False
+    token = get_oauth_token(connection, "salesforce")
+    return bool(token and token["refresh_token"])
+
+
+def salesforce_missing_settings(
+    settings: Settings, connection: sqlite3.Connection | None = None
+) -> list[str]:
     auth_method = settings.salesforce_auth_method.lower()
+    missing = []
+
+    if auth_method not in SUPPORTED_AUTH_METHODS:
+        return ["SALESFORCE_AUTH_METHOD"]
+
+    if not settings.salesforce_login_url:
+        missing.append("SALESFORCE_LOGIN_URL")
+    if auth_method != "soap" and not settings.salesforce_client_id:
+        missing.append("SALESFORCE_CLIENT_ID")
+    if not settings.salesforce_object:
+        missing.append("SALESFORCE_OBJECT")
+
     if auth_method == "auth_code":
-        if not (settings.salesforce_login_url and settings.salesforce_client_id):
-            return False
-        if connection is None:
-            return False
-        token = get_oauth_token(connection, "salesforce")
-        return bool(token and token["refresh_token"])
-    if auth_method == "client_credentials":
-        return bool(
-            settings.salesforce_login_url
-            and settings.salesforce_client_id
-            and settings.salesforce_client_secret
-        )
-    if auth_method == "password":
-        return bool(
-            settings.salesforce_login_url
-            and settings.salesforce_client_id
-            and settings.salesforce_client_secret
-            and settings.salesforce_username
-            and settings.salesforce_password
-        )
-    return False
+        if not _has_refresh_token(connection):
+            missing.append("Sign in with Salesforce")
+    elif auth_method == "client_credentials":
+        if not settings.salesforce_client_secret:
+            missing.append("SALESFORCE_CLIENT_SECRET")
+    elif auth_method == "password":
+        if not settings.salesforce_client_secret:
+            missing.append("SALESFORCE_CLIENT_SECRET")
+        if not settings.salesforce_username:
+            missing.append("SALESFORCE_USERNAME")
+        if not settings.salesforce_password:
+            missing.append("SALESFORCE_PASSWORD")
+    elif auth_method == "soap":
+        if not settings.salesforce_username:
+            missing.append("SALESFORCE_USERNAME")
+        if not settings.salesforce_password:
+            missing.append("SALESFORCE_PASSWORD")
+
+    return missing
+
+
+def salesforce_setup_status(
+    settings: Settings, connection: sqlite3.Connection | None = None
+) -> SalesforceSetupStatus:
+    missing_settings = salesforce_missing_settings(settings, connection)
+    auth_method = settings.salesforce_auth_method.lower()
+    return SalesforceSetupStatus(
+        auth_method=auth_method,
+        callback_url=oauth_redirect_uri(settings),
+        missing_settings=missing_settings,
+        client_ready=oauth_client_ready(settings) if auth_method == "auth_code" else False,
+        connected=_has_refresh_token(connection) if auth_method == "auth_code" else False,
+        export_ready=not missing_settings,
+    )
+
+
+def salesforce_is_configured(settings: Settings, connection: sqlite3.Connection | None = None) -> bool:
+    return salesforce_setup_status(settings, connection).export_ready
+
+
+def salesforce_status_payload(
+    settings: Settings, connection: sqlite3.Connection | None = None
+) -> dict[str, Any]:
+    status = salesforce_setup_status(settings, connection)
+    token = get_oauth_token(connection, "salesforce") if connection is not None else None
+    return {
+        "auth_method": status.auth_method,
+        "login_url": settings.salesforce_login_url,
+        "api_version": settings.salesforce_api_version,
+        "object": settings.salesforce_object,
+        "callback_url": status.callback_url,
+        "soql": settings.salesforce_soql or build_default_soql(settings),
+        "missing_settings": status.missing_settings,
+        "client_ready": status.client_ready,
+        "connected": status.connected,
+        "export_ready": status.export_ready,
+        "configured": {
+            "client_id": bool(settings.salesforce_client_id),
+            "client_secret": bool(settings.salesforce_client_secret),
+            "username": bool(settings.salesforce_username),
+            "password": bool(settings.salesforce_password),
+            "security_token": bool(settings.salesforce_security_token),
+            "custom_soql": bool(settings.salesforce_soql),
+        },
+        "token": {
+            "issued_at": token["issued_at"] if token else "",
+            "instance_url": token["instance_url"] if token else "",
+            "scope": token["scope"] if token else "",
+        },
+    }
 
 
 def oauth_client_ready(settings: Settings) -> bool:
@@ -186,6 +283,71 @@ def handle_oauth_callback(
     }
 
 
+def _xml_text(root: ET.Element, tag_name: str) -> str:
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] == tag_name and element.text:
+            return element.text.strip()
+    return ""
+
+
+def _soap_fault_message(response_text: str) -> str:
+    try:
+        root = ET.fromstring(response_text)
+    except ET.ParseError:
+        return ""
+    return _xml_text(root, "faultstring")
+
+
+def _soap_login(settings: Settings) -> tuple[str, str]:
+    password_with_token = settings.salesforce_password + settings.salesforce_security_token
+    envelope = f"""<?xml version="1.0" encoding="utf-8"?>
+<env:Envelope xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:env="http://schemas.xmlsoap.org/soap/envelope/">
+  <env:Body>
+    <n1:login xmlns:n1="urn:partner.soap.sforce.com">
+      <n1:username>{xml_escape(settings.salesforce_username)}</n1:username>
+      <n1:password>{xml_escape(password_with_token)}</n1:password>
+    </n1:login>
+  </env:Body>
+</env:Envelope>"""
+    response = requests.post(
+        _soap_login_endpoint(settings),
+        data=envelope.encode("utf-8"),
+        headers={
+            "Content-Type": "text/xml; charset=UTF-8",
+            "SOAPAction": "login",
+        },
+        timeout=30,
+    )
+
+    if not response.ok:
+        fault = _soap_fault_message(response.text)
+        if fault:
+            raise SalesforceExportError(f"Salesforce SOAP login failed: {fault}")
+        raise SalesforceExportError(
+            f"Salesforce SOAP login failed: {response.status_code} {response.text}"
+        )
+
+    try:
+        root = ET.fromstring(response.text)
+    except ET.ParseError as exc:
+        raise SalesforceExportError("Salesforce SOAP login returned invalid XML.") from exc
+
+    fault = _xml_text(root, "faultstring")
+    if fault:
+        raise SalesforceExportError(f"Salesforce SOAP login failed: {fault}")
+
+    session_id = _xml_text(root, "sessionId")
+    server_url = _xml_text(root, "serverUrl")
+    if not session_id:
+        raise SalesforceExportError("Salesforce SOAP login returned no session ID.")
+    if not server_url:
+        raise SalesforceExportError("Salesforce SOAP login returned no server URL.")
+
+    return session_id, _instance_url_from_server_url(server_url)
+
+
 def _get_access_token(
     connection: sqlite3.Connection | None, settings: Settings
 ) -> tuple[str, str]:
@@ -233,6 +395,9 @@ def _get_access_token(
         )
         return access_token, instance_url.rstrip("/")
 
+    if auth_method == "soap":
+        return _soap_login(settings)
+
     if auth_method == "client_credentials":
         payload = {
             "grant_type": "client_credentials",
@@ -249,7 +414,7 @@ def _get_access_token(
         }
     else:
         raise SalesforceExportError(
-            "SALESFORCE_AUTH_METHOD must be 'auth_code', 'client_credentials', or 'password'."
+            "SALESFORCE_AUTH_METHOD must be 'auth_code', 'client_credentials', 'password', or 'soap'."
         )
 
     response = requests.post(_token_endpoint(settings.salesforce_login_url), data=payload, timeout=30)
