@@ -496,3 +496,97 @@ Use this section format at the end of future work sessions.
 - Verify with `sf org list`.
 - Add `SALESFORCE_AUTH_METHOD=cli` support so the app can use the CLI-authorized org token for export.
 - If CLI OAuth is blocked by org policy, continue using Data Loader exports plus this app's CSV upload/import workflow.
+
+## 2026-04-27 - Salesforce CLI Auth Mode
+
+### Changed
+
+- Added `SALESFORCE_AUTH_METHOD=cli`.
+- Added `SALESFORCE_CLI_PATH` and `SALESFORCE_CLI_TARGET_ORG` settings.
+- CLI mode calls `sf org display --target-org <alias> --json --verbose` to get the current OAuth access token and instance URL, then reuses the existing REST export/import path.
+- Updated the dashboard to explain CLI browser OAuth mode.
+- Updated `.env.example` and `README.md` with CLI setup instructions.
+- Changed local ignored `.env` from SOAP mode to CLI mode with `SALESFORCE_CLI_TARGET_ORG=datasite`.
+- Added unit tests for CLI readiness, CLI access-token parsing, and CLI auth error handling.
+
+### Verified
+
+- `sf` / `sfdx` are still not installed on this machine.
+- `winget search --query "Salesforce CLI"` only found `OpenCLICollective.salesforce-cli`, so it was not installed.
+- `.venv\Scripts\python.exe -m unittest discover -s tests` passes with 19 tests.
+- Local app starts at `http://127.0.0.1:8000/`.
+- `GET /api/salesforce/status` reports `auth_method: cli`, `cli.target_org: datasite`, and missing item `Salesforce CLI (sf)`.
+
+### Next
+
+- Install Salesforce CLI from the official Salesforce installer or official npm package.
+- Run `sf org login web --alias datasite --instance-url https://login.salesforce.com`.
+- Verify with `sf org list`.
+- Refresh the app and click `Check Salesforce setup`; the missing `Salesforce CLI (sf)` item should clear.
+- Try `Export from Salesforce API`.
+
+## 2026-04-27 - Local Salesforce CLI Installed
+
+### Changed
+
+- Added `.tools/` to `.gitignore`.
+- Installed portable Node.js 24.15.0 under `.tools/node-v24.15.0-win-x64` after the system Node installer was cancelled at the admin prompt.
+- Installed the official npm package `@salesforce/cli` locally under `.tools/sf-cli-local`.
+- Copied portable `node.exe` next to the local `sf.cmd` wrapper so the CLI runs without a global Node/npm PATH change.
+- Updated local ignored `.env` so `SALESFORCE_CLI_PATH` points to `.tools/sf-cli-local/node_modules/.bin/sf.cmd`.
+
+### Verified
+
+- Local Salesforce CLI reports `@salesforce/cli/2.131.7 win32-x64 node-v24.15.0`.
+- The app now sees CLI mode as `export_ready: true` because the local `sf.cmd` exists.
+- The app is running at `http://127.0.0.1:8000/`.
+- `sf org login web --alias datasite --instance-url https://login.salesforce.com` was attempted once but timed out before browser authentication completed.
+
+### Next
+
+- In a normal PowerShell window, run:
+  `.\\.tools\\sf-cli-local\\node_modules\\.bin\\sf.cmd org login web --alias datasite --instance-url https://login.salesforce.com --browser edge`
+- Complete the Salesforce browser login.
+- Verify with:
+  `.\\.tools\\sf-cli-local\\node_modules\\.bin\\sf.cmd org list`
+- Refresh the app, click `Check Salesforce setup`, then try `Export from Salesforce API`.
+
+## 2026-04-27 - Windows Startup Launcher
+
+### Changed
+
+- Added `scripts/start_app.py`, a small Python launcher that checks `/healthz`, starts uvicorn only if needed, writes logs to `.tmp`, and exits immediately.
+- Simplified `scripts/start_app.cmd` so the Windows Startup shortcut launches the Python launcher in the background and returns immediately.
+- Simplified `scripts/start_app.ps1` so it delegates to the same Python launcher instead of maintaining a second launch path.
+- Created a per-user Startup-folder shortcut named `Salesforce Article Search App.lnk`.
+- Documented the startup launcher in `README.md`.
+
+### Verified
+
+- The old `.cmd` launch approach could hang and leave extra shell processes during tests, so it was replaced.
+- From a stopped state, `scripts/start_app.py` started the app successfully.
+- `GET /healthz` returned `ok` after launcher start.
+- Running `scripts/start_app.cmd` while the app is already running exits quickly and does not create another listener.
+- Only one process is listening on `127.0.0.1:8000` after verification.
+
+### Next
+
+- On the next Windows sign-in, confirm `http://127.0.0.1:8000/` opens without manually starting uvicorn.
+
+## 2026-04-27 - Salesforce SOQL Record Type Filter
+
+### Changed
+
+- Set local ignored `.env` `SALESFORCE_SOQL` override to match the Data Loader query with `RecordTypeId = '0120h000000i7jfAAA'`.
+- Restarted the local app so the override is loaded.
+
+### Verified
+
+- Before the change, the app was using the default query: `WHERE PublishStatus = 'Online' ORDER BY LastModifiedDate DESC`.
+- That default query explained why the app exported 3385 records while Data Loader exported the expected 1475 records.
+- `GET /api/salesforce/status` now reports the filtered query with `WHERE PublishStatus = 'Online' AND RecordTypeId = '0120h000000i7jfAAA'`.
+- App remains in CLI auth mode and reports `export_ready: true`.
+
+### Next
+
+- Re-run `Export from Salesforce API`; expected export count should now align with Data Loader's 1475 records.

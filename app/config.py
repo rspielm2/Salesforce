@@ -27,6 +27,8 @@ class Settings:
     salesforce_username: str
     salesforce_password: str
     salesforce_security_token: str
+    salesforce_cli_path: str
+    salesforce_cli_target_org: str
     salesforce_object: str
     salesforce_soql: str
     salesforce_redirect_path: str
@@ -59,6 +61,8 @@ def load_settings() -> Settings:
         salesforce_username=os.getenv("SALESFORCE_USERNAME", "").strip(),
         salesforce_password=os.getenv("SALESFORCE_PASSWORD", "").strip(),
         salesforce_security_token=os.getenv("SALESFORCE_SECURITY_TOKEN", "").strip(),
+        salesforce_cli_path=os.getenv("SALESFORCE_CLI_PATH", "sf").strip(),
+        salesforce_cli_target_org=os.getenv("SALESFORCE_CLI_TARGET_ORG", "datasite").strip(),
         salesforce_object=os.getenv("SALESFORCE_OBJECT", "Knowledge__kav").strip(),
         salesforce_soql=os.getenv("SALESFORCE_SOQL", "").strip(),
         salesforce_redirect_path=os.getenv("SALESFORCE_REDIRECT_PATH", "/auth/salesforce/callback").strip(),

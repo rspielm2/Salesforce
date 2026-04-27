@@ -45,7 +45,13 @@
             {% endif %}
           </p>
 
-          {% if salesforce_auth_method == "soap" %}
+          {% if salesforce_auth_method == "cli" %}
+          <p class="meta">
+            CLI mode uses Salesforce CLI browser OAuth. Log in with
+            <code>sf org login web --alias datasite --instance-url https://login.salesforce.com</code>,
+            then export from this app.
+          </p>
+          {% elif salesforce_auth_method == "soap" %}
           <p class="meta">
             SOAP mode uses credentials from <code>.env</code> at export time; no connected app or browser sign-in is required. A security token is optional unless Salesforce rejects the login without one.
           </p>

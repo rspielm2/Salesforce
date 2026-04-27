@@ -43,12 +43,26 @@ Open `http://127.0.0.1:8000`.
 .venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
+## Start on Windows Sign-In
+
+This project includes a startup launcher:
+
+```powershell
+scripts\start_app.cmd
+```
+
+The launcher checks `http://127.0.0.1:8000/healthz`; if the app is already running, it exits. If not, it starts uvicorn in the background and writes logs to `.tmp/uvicorn.out.log` and `.tmp/uvicorn.err.log`.
+
+The current machine has a Startup-folder shortcut named `Salesforce Article Search App.lnk` pointing to that launcher, so the app starts when the user signs in.
+
 ## Salesforce API Setup
 
 The app supports four authentication modes:
 
 - `auth_code`:
   Best fit when you can sign in with Salesforce in the browser and want refresh-token based access without storing your username and password.
+- `cli`:
+  Best fit when you can use Salesforce CLI browser login but cannot create a connected app. The CLI opens Salesforce in a browser and stores the OAuth token outside this app.
 - `soap`:
   Best fit when you do not have access to App Manager or a connected-app client ID. This uses your Salesforce username and password from `.env`; a security token can be added if Salesforce requires it.
 - `client_credentials`:
@@ -66,6 +80,23 @@ SALESFORCE_SECURITY_TOKEN=
 ```
 
 In SOAP mode, `SALESFORCE_CLIENT_ID` and `SALESFORCE_CLIENT_SECRET` are not required. Leave `SALESFORCE_SECURITY_TOKEN` blank first if you normally log in to Data Loader without one. If Salesforce rejects the login and asks for a security token, add it later.
+
+If you are using Salesforce CLI browser OAuth, install Salesforce CLI and run:
+
+```powershell
+sf org login web --alias datasite --instance-url https://login.salesforce.com
+sf org list
+```
+
+Then set:
+
+```env
+SALESFORCE_AUTH_METHOD=cli
+SALESFORCE_CLI_PATH=sf
+SALESFORCE_CLI_TARGET_ORG=datasite
+```
+
+In CLI mode, this app asks Salesforce CLI for the current OAuth access token and instance URL, then uses those for the export. It does not need your Salesforce password, security token, or a connected-app client ID in `.env`.
 
 For the recommended local `auth_code` setup:
 

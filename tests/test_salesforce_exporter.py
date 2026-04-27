@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from app.config import Settings
@@ -33,6 +34,8 @@ def make_settings(
     username: str = "",
     password: str = "",
     security_token: str = "",
+    cli_path: str = "sf",
+    cli_target_org: str = "datasite",
     exports_dir: Path | None = None,
     soql: str = "",
 ) -> Settings:
@@ -56,6 +59,8 @@ def make_settings(
         salesforce_username=username,
         salesforce_password=password,
         salesforce_security_token=security_token,
+        salesforce_cli_path=cli_path,
+        salesforce_cli_target_org=cli_target_org,
         salesforce_object="Knowledge__kav",
         salesforce_soql=soql,
         salesforce_redirect_path="/auth/salesforce/callback",
@@ -128,6 +133,31 @@ class SalesforceSetupStatusTests(unittest.TestCase):
                 security_token="security-token",
             )
         )
+
+        self.assertTrue(status.export_ready)
+        self.assertEqual(status.missing_settings, [])
+
+    def test_cli_status_requires_salesforce_cli_and_target_org(self) -> None:
+        with patch("app.salesforce_exporter.shutil.which", return_value=""):
+            status = salesforce_setup_status(
+                make_settings(
+                    auth_method="cli",
+                    cli_path="missing-sf",
+                    cli_target_org="",
+                )
+            )
+
+        self.assertFalse(status.export_ready)
+        self.assertEqual(
+            status.missing_settings,
+            ["SALESFORCE_CLI_TARGET_ORG", "Salesforce CLI (sf)"],
+        )
+
+    def test_cli_status_is_ready_when_cli_and_target_org_exist(self) -> None:
+        with patch("app.salesforce_exporter.shutil.which", return_value="C:\\Tools\\sf.exe"):
+            status = salesforce_setup_status(
+                make_settings(auth_method="cli", cli_target_org="datasite")
+            )
 
         self.assertTrue(status.export_ready)
         self.assertEqual(status.missing_settings, [])
@@ -270,6 +300,49 @@ class SalesforceExportTests(unittest.TestCase):
                 SalesforceExportError,
                 "Invalid username, password, security token; or user locked out",
             ):
+                _get_access_token(None, settings)
+
+    def test_cli_auth_reads_access_token_from_salesforce_cli(self) -> None:
+        settings = make_settings(auth_method="cli", cli_target_org="datasite")
+        completed = CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout=(
+                '{"status":0,"result":{'
+                '"accessToken":"cli-access-token",'
+                '"instanceUrl":"https://example.my.salesforce.com"'
+                "}}"
+            ),
+            stderr="",
+        )
+
+        with (
+            patch("app.salesforce_exporter.shutil.which", return_value="C:\\Tools\\sf.exe"),
+            patch("app.salesforce_exporter.subprocess.run", return_value=completed) as run,
+        ):
+            access_token, instance_url = _get_access_token(None, settings)
+
+        self.assertEqual(access_token, "cli-access-token")
+        self.assertEqual(instance_url, "https://example.my.salesforce.com")
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ["C:\\Tools\\sf.exe", "org", "display", "--target-org"])
+        self.assertIn("--verbose", command)
+
+    def test_cli_auth_surfaces_cli_errors(self) -> None:
+        settings = make_settings(auth_method="cli", cli_target_org="datasite")
+        completed = CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout='{"status":1}',
+            stderr="No authorization information found for datasite.",
+        )
+
+        with (
+            patch("app.salesforce_exporter.shutil.which", return_value="C:\\Tools\\sf.exe"),
+            patch("app.salesforce_exporter.subprocess.run", return_value=completed),
+        ):
+            with self.assertRaisesRegex(SalesforceExportError, "No authorization information"):
                 _get_access_token(None, settings)
 
 

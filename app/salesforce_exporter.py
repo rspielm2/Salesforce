@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import secrets
+import shutil
 import sqlite3
+import subprocess
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -57,7 +60,7 @@ DEFAULT_FIELDS = [
     "ValidationStatus",
     "VersionNumber",
 ]
-SUPPORTED_AUTH_METHODS = {"auth_code", "client_credentials", "password", "soap"}
+SUPPORTED_AUTH_METHODS = {"auth_code", "client_credentials", "password", "soap", "cli"}
 
 
 class SalesforceExportError(RuntimeError):
@@ -112,6 +115,10 @@ def _instance_url_from_server_url(server_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _cli_command_path(settings: Settings) -> str:
+    return shutil.which(settings.salesforce_cli_path) or ""
+
+
 def oauth_redirect_uri(settings: Settings) -> str:
     return settings.public_base_url.rstrip("/") + settings.salesforce_redirect_path
 
@@ -151,7 +158,7 @@ def salesforce_missing_settings(
 
     if not settings.salesforce_login_url:
         missing.append("SALESFORCE_LOGIN_URL")
-    if auth_method != "soap" and not settings.salesforce_client_id:
+    if auth_method not in {"soap", "cli"} and not settings.salesforce_client_id:
         missing.append("SALESFORCE_CLIENT_ID")
     if not settings.salesforce_object:
         missing.append("SALESFORCE_OBJECT")
@@ -174,6 +181,11 @@ def salesforce_missing_settings(
             missing.append("SALESFORCE_USERNAME")
         if not settings.salesforce_password:
             missing.append("SALESFORCE_PASSWORD")
+    elif auth_method == "cli":
+        if not settings.salesforce_cli_target_org:
+            missing.append("SALESFORCE_CLI_TARGET_ORG")
+        if not _cli_command_path(settings):
+            missing.append("Salesforce CLI (sf)")
 
     return missing
 
@@ -219,7 +231,14 @@ def salesforce_status_payload(
             "username": bool(settings.salesforce_username),
             "password": bool(settings.salesforce_password),
             "security_token": bool(settings.salesforce_security_token),
+            "cli_available": bool(_cli_command_path(settings)),
+            "cli_target_org": bool(settings.salesforce_cli_target_org),
             "custom_soql": bool(settings.salesforce_soql),
+        },
+        "cli": {
+            "path": settings.salesforce_cli_path,
+            "target_org": settings.salesforce_cli_target_org,
+            "available": bool(_cli_command_path(settings)),
         },
         "token": {
             "issued_at": token["issued_at"] if token else "",
@@ -348,6 +367,57 @@ def _soap_login(settings: Settings) -> tuple[str, str]:
     return session_id, _instance_url_from_server_url(server_url)
 
 
+def _get_cli_access_token(settings: Settings) -> tuple[str, str]:
+    cli_path = _cli_command_path(settings)
+    if not cli_path:
+        raise SalesforceExportError(
+            "Salesforce CLI was not found. Install it, then run "
+            "`sf org login web --alias datasite --instance-url https://login.salesforce.com`."
+        )
+
+    command = [
+        cli_path,
+        "org",
+        "display",
+        "--target-org",
+        settings.salesforce_cli_target_org,
+        "--json",
+        "--verbose",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SalesforceExportError("Salesforce CLI org display timed out.") from exc
+
+    output = completed.stdout.strip()
+    if completed.returncode != 0:
+        message = completed.stderr.strip() or output or "Salesforce CLI command failed."
+        raise SalesforceExportError(f"Salesforce CLI auth failed: {message}")
+
+    try:
+        payload = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise SalesforceExportError("Salesforce CLI returned invalid JSON.") from exc
+
+    result = payload.get("result") or {}
+    access_token = (result.get("accessToken") or "").strip()
+    instance_url = (result.get("instanceUrl") or "").strip()
+    if not access_token:
+        raise SalesforceExportError(
+            "Salesforce CLI did not return an access token. "
+            "Run `sf org display --target-org datasite --verbose` to verify the org is authenticated."
+        )
+    if not instance_url:
+        raise SalesforceExportError("Salesforce CLI did not return an instance URL.")
+    return access_token, instance_url.rstrip("/")
+
+
 def _get_access_token(
     connection: sqlite3.Connection | None, settings: Settings
 ) -> tuple[str, str]:
@@ -398,6 +468,9 @@ def _get_access_token(
     if auth_method == "soap":
         return _soap_login(settings)
 
+    if auth_method == "cli":
+        return _get_cli_access_token(settings)
+
     if auth_method == "client_credentials":
         payload = {
             "grant_type": "client_credentials",
@@ -414,7 +487,7 @@ def _get_access_token(
         }
     else:
         raise SalesforceExportError(
-            "SALESFORCE_AUTH_METHOD must be 'auth_code', 'client_credentials', 'password', or 'soap'."
+            "SALESFORCE_AUTH_METHOD must be 'auth_code', 'client_credentials', 'password', 'soap', or 'cli'."
         )
 
     response = requests.post(_token_endpoint(settings.salesforce_login_url), data=payload, timeout=30)
